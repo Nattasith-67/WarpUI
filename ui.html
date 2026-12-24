@@ -1,17 +1,112 @@
-<h2>Rectangle Creator</h2>
-<p>Count: <input id="count" type="number" value="5"></p>
-<button id="create">Create</button>
-<button id="cancel">Cancel</button>
+<style>
+  body { font: 13px sans-serif; margin: 16px; color: var(--figma-color-text); } /* ตัวอักษรและระยะขอบ */
+  button { display: block; width: 100%; padding: 8px; margin-bottom: 6px; cursor: pointer; } /* ปุ่มเต็มความกว้าง */
+  #info { max-height: 48px; overflow-y: auto; overflow-wrap: anywhere; } /* ชื่อยาวให้เลื่อนดูได้ */
+  #list { height: 180px; overflow-y: auto; margin-bottom: 12px; } /* กรอบรายการที่เลื่อนได้ */
+  button.active { background: #0d99ff; color: white; } /* ปุ่มชนิดที่เลือกอยู่ */
+  #files { overflow-wrap: anywhere; } /* path ยาวให้ตัดบรรทัด */
+  a { display: block; margin-top: 8px; color: var(--figma-color-text-brand); } /* ลิงก์ดาวน์โหลด */
+</style>
+<p id="info">ยังไม่ได้เลือก layer</p> <!-- บอกจำนวนที่เลือก -->
+<div id="list"></div> <!-- ปุ่มเลือกชนิด -->
+<button id="export">Export to Roblox</button> <!-- ปุ่ม Export -->
+<div id="files"></div> <!-- ลิงก์ดาวน์โหลด -->
 <script>
+  const send = (data) => parent.postMessage({ pluginMessage: data }, '*'); // ส่งข้อความไป code.ts
+  const list = document.getElementById('list'); // กรอบรายการ
+  const files = document.getElementById('files'); // พื้นที่ลิงก์
+  const types = ['Auto', 'Frame', 'CanvasGroup', 'ScrollingFrame', 'TextLabel', 'TextButton', 'TextBox', 'ImageLabel', 'ImageButton']; // ชนิดทั้งหมด
 
-document.getElementById('create').onclick = () => {
-  const textbox = document.getElementById('count');
-  const count = parseInt(textbox.value, 10);
-  parent.postMessage({ pluginMessage: { type: 'create-shapes', count } }, '*')
-}
+  function highlight(value) { // เน้นปุ่มของชนิดปัจจุบัน
+    for (const b of list.children) b.classList.toggle('active', b.dataset.value === value); // เปิดเฉพาะปุ่มที่ตรง
+  }
 
-document.getElementById('cancel').onclick = () => {
-  parent.postMessage({ pluginMessage: { type: 'cancel' } }, '*')
-}
+  for (const type of types) { // สร้างปุ่มทีละชนิด
+    const b = document.createElement('button'); // ปุ่มใหม่
+    b.textContent = type; // ชื่อบนปุ่ม
+    b.dataset.value = type === 'Auto' ? '' : type; // Auto เก็บเป็นค่าว่าง
+    b.disabled = true; // กดไม่ได้จนกว่าจะเลือก layer
+    b.onclick = () => { // เมื่อกดปุ่ม
+      send({ type: 'set-class', value: b.dataset.value }); // บันทึกชนิดลง layer
+      highlight(b.dataset.value); // เน้นปุ่มที่กด
+    };
+    list.appendChild(b); // ใส่ปุ่มลงกรอบ
+  }
 
+  document.getElementById('export').onclick = () => { // เมื่อกด Export
+    files.textContent = ''; // ล้างลิงก์เก่า
+    send({ type: 'export' }); // สั่ง export
+  };
+
+  function addLink(name, data, type) { // สร้างลิงก์ดาวน์โหลด
+    const a = document.createElement('a'); // แท็กลิงก์
+    a.href = URL.createObjectURL(new Blob([data], { type })); // URL ชั่วคราว
+    a.download = name; // ชื่อไฟล์
+    a.textContent = '⬇ ' + name; // ข้อความบนลิงก์
+    files.appendChild(a); // แสดงลิงก์
+  }
+
+  function crc32(bytes) { // ค่าตรวจสอบที่ ZIP ต้องใช้
+    let c = 0xffffffff; // ค่าเริ่มต้น
+    for (const byte of bytes) { // ทีละไบต์
+      c ^= byte; // รวมไบต์เข้าไป
+      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0); // คำนวณทีละบิต
+    }
+    return (c ^ 0xffffffff) >>> 0; // ผลลัพธ์
+  }
+
+  function record(size, fields) { // สร้างส่วนหัวของ ZIP
+    const view = new DataView(new ArrayBuffer(size)); // พื้นที่ว่าง
+    for (const [at, value, bytes] of fields) view[bytes === 2 ? 'setUint16' : 'setUint32'](at, value, true); // เขียนแต่ละช่อง
+    return new Uint8Array(view.buffer); // คืนเป็นไบต์
+  }
+
+  function zip(list) { // รวมไฟล์เป็น ZIP แบบไม่บีบอัด
+    const parts = [], index = []; // เนื้อหาและสารบัญ
+    let offset = 0; // ตำแหน่งปัจจุบัน
+    for (const file of list) { // ทีละไฟล์
+      const name = new TextEncoder().encode(file.name), crc = crc32(file.bytes), size = file.bytes.length; // ข้อมูลไฟล์
+      const head = record(30, [[0, 0x04034b50], [4, 20, 2], [6, 0x0800, 2], [14, crc], [18, size], [22, size], [26, name.length, 2]]); // หัวไฟล์
+      const entry = record(46, [[0, 0x02014b50], [4, 20, 2], [6, 20, 2], [8, 0x0800, 2], [16, crc], [20, size], [24, size], [28, name.length, 2], [42, offset]]); // รายการสารบัญ
+      parts.push(head, name, file.bytes); // ใส่เนื้อหา
+      index.push(entry, name); // ใส่สารบัญ
+      offset += head.length + name.length + size; // เลื่อนตำแหน่ง
+    }
+    const length = index.reduce((sum, p) => sum + p.length, 0); // ขนาดสารบัญ
+    const end = record(22, [[0, 0x06054b50], [8, list.length, 2], [10, list.length, 2], [12, length], [16, offset]]); // ส่วนท้าย
+    return new Blob([...parts, ...index, end]); // รวมทั้งหมด
+  }
+
+  onmessage = (event) => { // รับข้อความจาก code.ts
+    const msg = event.data.pluginMessage; // เนื้อหาข้อความ
+    if (!msg) return; // ไม่มีเนื้อหาก็ข้าม
+    if (msg.type === 'selection') { // การเลือกเปลี่ยน
+      const type = msg.value === 'mixed' ? 'หลายแบบ' : msg.value || 'Auto'; // ชื่อชนิดที่จะแสดง
+      document.getElementById('info').textContent = msg.count === 0 ? 'ยังไม่ได้เลือก layer' : 'เลือกอยู่: ' + msg.names.join(', ') + ' → ' + type; // แสดงชื่อและชนิด
+      for (const b of list.children) b.disabled = msg.count === 0; // เปิดปิดปุ่ม
+      highlight(msg.count === 0 ? null : msg.value); // เน้นชนิดปัจจุบัน
+    }
+    if (msg.type === 'done') sendToServer(msg); // export เสร็จ ส่งต่อให้เซิร์ฟเวอร์
+  };
+
+  function toBase64(bytes) { // แปลงรูปเป็นข้อความ
+    let text = ''; // ข้อความสะสม
+    for (const b of bytes) text += String.fromCharCode(b); // ต่อทีละไบต์
+    return btoa(text); // เข้ารหัส base64
+  }
+
+  async function sendToServer(msg) { // ส่งไฟล์ไป serve.mjs
+    files.textContent = 'กำลังส่ง... ตอบ y ใน terminal'; // แจ้งผู้ใช้
+    try { // ลองส่ง
+      const images = msg.images.map((img) => ({ name: img.name, data: toBase64(img.bytes) })); // เตรียมรูป
+      const res = await fetch('http://localhost:3000', { method: 'POST', body: JSON.stringify({ xml: msg.xml, images }) }); // ส่ง
+      files.textContent = await res.text(); // แสดงผลจากเซิร์ฟเวอร์
+    } catch { // ติดต่อเซิร์ฟเวอร์ไม่ได้
+      files.textContent = 'ต่อเซิร์ฟเวอร์ไม่ได้ (รัน node serve.mjs) หรือดาวน์โหลดเอง:'; // แจ้งเตือน
+      addLink('WarpUI.rbxmx', msg.xml, 'application/xml'); // ไฟล์ Roblox
+      msg.images.forEach((img) => addLink(img.name, img.bytes, 'image/png')); // ไฟล์รูป
+    }
+  }
+
+  send({ type: 'ready' }); // บอกว่า UI พร้อม
 </script>

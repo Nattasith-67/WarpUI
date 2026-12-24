@@ -13,6 +13,10 @@
   "networkAccess": {
     "allowedDomains": [
       "none"
-    ]
+    ],
+    "devAllowedDomains": [
+      "http://localhost:3000"
+    ],
+    "reasoning": "ส่งไฟล์ export ไปยังเซิร์ฟเวอร์ในเครื่อง"
   }
 }
