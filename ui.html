@@ -2,13 +2,19 @@
   body { font: 13px sans-serif; margin: 16px; color: var(--figma-color-text); } /* ตัวอักษรและระยะขอบ */
   button { display: block; width: 100%; padding: 8px; margin-bottom: 6px; cursor: pointer; } /* ปุ่มเต็มความกว้าง */
   #info { max-height: 48px; overflow-y: auto; overflow-wrap: anywhere; } /* ชื่อยาวให้เลื่อนดูได้ */
-  #list { height: 180px; overflow-y: auto; margin-bottom: 12px; } /* กรอบรายการที่เลื่อนได้ */
+  label { display: inline-block; margin-right: 12px; } /* ตัวเลือกเอฟเฟกต์ */
+  #stage { height: 160px; display: flex; align-items: center; justify-content: center; margin: 8px 0; background: #2c2c2c; } /* พื้นที่ Preview */
+  #preview { display: none; max-width: 80%; transition: transform 0.15s ease-out; cursor: pointer; } /* ภาพตัวอย่าง */
+  #list { height: 130px; overflow-y: auto; margin-bottom: 12px; } /* กรอบรายการที่เลื่อนได้ */
   button.active { background: #0d99ff; color: white; } /* ปุ่มชนิดที่เลือกอยู่ */
   #files { overflow-wrap: anywhere; } /* path ยาวให้ตัดบรรทัด */
   a { display: block; margin-top: 8px; color: var(--figma-color-text-brand); } /* ลิงก์ดาวน์โหลด */
 </style>
 <p id="info">ยังไม่ได้เลือก layer</p> <!-- บอกจำนวนที่เลือก -->
 <div id="list"></div> <!-- ปุ่มเลือกชนิด -->
+<label>Hover <select id="hover"><option value="">None</option><option>Grow</option><option>Shrink</option><option>Lift</option><option>Tilt</option></select></label> <!-- เอฟเฟกต์ตอนชี้ -->
+<label>Click <select id="click"><option value="">None</option><option>Press</option><option>Bounce</option></select></label> <!-- เอฟเฟกต์ตอนกด -->
+<div id="stage"><img id="preview" alt="" draggable="false"></div> <!-- ช่อง Preview -->
 <button id="export">Export to Roblox</button> <!-- ปุ่ม Export -->
 <div id="files"></div> <!-- ลิงก์ดาวน์โหลด -->
 <script>
@@ -32,6 +38,27 @@
     };
     list.appendChild(b); // ใส่ปุ่มลงกรอบ
   }
+
+  const preview = document.getElementById('preview'); // ภาพตัวอย่าง
+  const picks = { hover: document.getElementById('hover'), click: document.getElementById('click') }; // ตัวเลือกเอฟเฟกต์
+  let over = false, down = false; // สถานะเมาส์
+
+  function animate() { // แสดงเอฟเฟกต์เหมือนใน Roblox
+    let size = 1, lift = 0, tilt = 0; // ค่าปกติ
+    const h = over ? picks.hover.value : '', c = down ? picks.click.value : ''; // เอฟเฟกต์ที่ทำงาน
+    if (h === 'Grow') size = 1.1; // ขยาย
+    if (h === 'Shrink') size = 0.95; // หด
+    if (h === 'Lift') lift = -6; // ยกขึ้น
+    if (h === 'Tilt') tilt = 5; // เอียง
+    if (c === 'Press') size = 0.9; // กดลง
+    if (c === 'Bounce') size = 1.18; // เด้ง
+    preview.style.transform = `translateY(${lift}px) rotate(${tilt}deg) scale(${size})`; // ใช้ค่า
+  }
+  preview.onpointerenter = () => { over = true; animate(); }; // ชี้
+  preview.onpointerleave = () => { over = false; down = false; animate(); }; // ออก
+  preview.onpointerdown = () => { down = true; animate(); }; // กด
+  preview.onpointerup = () => { down = false; animate(); }; // ปล่อย
+  for (const [key, el] of Object.entries(picks)) el.onchange = () => send({ type: 'set-anim', key, value: el.value }); // บันทึก
 
   document.getElementById('export').onclick = () => { // เมื่อกด Export
     files.textContent = ''; // ล้างลิงก์เก่า
@@ -79,15 +106,81 @@
 
   onmessage = (event) => { // รับข้อความจาก code.ts
     const msg = event.data.pluginMessage; // เนื้อหาข้อความ
-    if (!msg) return; // ไม่มีเนื้อหาก็ข้าม
+    if (!msg) return;
+    if (msg.type === 'preview') { // ได้ภาพตัวอย่าง
+      preview.style.display = msg.bytes ? 'block' : 'none'; // ซ่อนถ้าไม่ได้เลือก
+      if (msg.bytes) preview.src = URL.createObjectURL(new Blob([msg.bytes], { type: 'image/png' })); // แสดงภาพ
+      picks.hover.value = msg.hover || ''; // ค่าที่บันทึกไว้
+      picks.click.value = msg.click || ''; // ค่าที่บันทึกไว้
+    } // ไม่มีเนื้อหาก็ข้าม
     if (msg.type === 'selection') { // การเลือกเปลี่ยน
       const type = msg.value === 'mixed' ? 'หลายแบบ' : msg.value || 'Auto'; // ชื่อชนิดที่จะแสดง
       document.getElementById('info').textContent = msg.count === 0 ? 'ยังไม่ได้เลือก layer' : 'เลือกอยู่: ' + msg.names.join(', ') + ' → ' + type; // แสดงชื่อและชนิด
       for (const b of list.children) b.disabled = msg.count === 0; // เปิดปิดปุ่ม
       highlight(msg.count === 0 ? null : msg.value); // เน้นชนิดปัจจุบัน
     }
-    if (msg.type === 'done') sendToServer(msg); // export เสร็จ ส่งต่อให้เซิร์ฟเวอร์
+    if (msg.type === 'done') sendToServer({ xml: makeResponsive(msg.xml), images: msg.images }); // export เสร็จ ส่งต่อให้เซิร์ฟเวอร์
   };
+
+  // แปลง pixel เป็น Scale เพื่อให้ถูกต้องทุกจอ ทั้งในโหมดแก้ไขและตอนเล่น
+  function makeResponsive(xml) {
+    const doc = new DOMParser().parseFromString(xml, 'application/xml'); // อ่าน XML
+    const items = (el) => [...el.childNodes].filter((n) => n.nodeName === 'Item'); // ลูกที่เป็น object
+    const prop = (el, name) => [...el.getElementsByTagName('Properties')[0].childNodes].find((n) => n.getAttribute('name') === name); // หา property
+    const num = (node, tag) => Number(node.getElementsByTagName(tag)[0].textContent); // อ่านตัวเลข
+    const put = (node, tag, value) => { node.getElementsByTagName(tag)[0].textContent = String(Math.round(value * 1e6) / 1e6); }; // เขียนตัวเลข
+    function add(el, type, name, value) { // เพิ่ม property
+      const node = doc.createElement(type); // แท็กใหม่
+      node.setAttribute('name', name); // ชื่อ
+      node.textContent = String(value); // ค่า
+      el.getElementsByTagName('Properties')[0].appendChild(node); // ใส่ใน Properties
+    }
+    function toScale(udim, w, h) { // Offset -> Scale ตามขนาดตัวแม่
+      if (!udim || !w || !h) return; // ไม่มีค่าก็ข้าม
+      put(udim, 'XS', num(udim, 'XS') + num(udim, 'XO') / w); put(udim, 'XO', 0); // แนวนอน
+      put(udim, 'YS', num(udim, 'YS') + num(udim, 'YO') / h); put(udim, 'YO', 0); // แนวตั้ง
+    }
+    function walk(el, pw, ph) { // แปลง object และลูกทั้งหมด
+      const cls = el.getAttribute('class'); // ชนิด
+      const size = prop(el, 'Size'); // ขนาด
+      if (!size) return; // ไม่ใช่ object ที่มีขนาด
+      const w = num(size, 'XO') + num(size, 'XS') * pw, h = num(size, 'YO') + num(size, 'YS') * ph; // ขนาดจริงในต้นแบบ
+      toScale(prop(el, 'Position'), pw, ph); // ตำแหน่ง
+      toScale(size, pw, ph); // ขนาด
+      toScale(prop(el, 'CanvasSize'), w, h); // พื้นที่เลื่อน
+      const isText = ['TextLabel', 'TextButton', 'TextBox'].includes(cls); // เป็นข้อความไหม
+      const textSize = isText && prop(el, 'TextSize') ? Number(prop(el, 'TextSize').textContent) : 0; // ขนาดตัวอักษรเดิม
+      if (textSize) add(el, 'bool', 'TextScaled', true); // ตัวอักษรย่อขยายตามกล่อง
+      for (const child of items(el)) { // ลูกแต่ละตัว
+        if (child.getAttribute('class') === 'UICorner') { // มุมมน
+          const r = prop(child, 'CornerRadius'); // รัศมี
+          put(r, 'S', num(r, 'O') / Math.min(w, h)); put(r, 'O', 0); // เทียบกับด้านสั้น
+        } else if (child.getAttribute('class') === 'UIStroke') { // เส้นขอบ
+          const t = prop(child, 'Thickness'); // ความหนา
+          const onText = textSize && prop(child, 'ApplyStrokeMode').textContent === '0'; // ขอบตัวอักษร
+          t.textContent = String(Number(t.textContent) / (onText ? textSize : Math.min(w, h))); // ความหนาแบบสัดส่วน
+          add(child, 'token', 'StrokeSizingMode', 1); // ใช้โหมด Scale
+        } else walk(child, w, h); // แปลงลูก
+      }
+    }
+    for (const screen of doc.getElementsByTagName('Item')) { // หาหน้าจอหลัก
+      const name = screen.getElementsByTagName('Properties')[0] && prop(screen, 'Name'); // ชื่อ
+      if (!name || !name.textContent.startsWith('Screen|')) continue; // ไม่ใช่หน้าจอ
+      const [, W, H] = name.textContent.split('|').map(Number); // ขนาดต้นแบบ
+      for (const holder of items(screen)) { // กล่องยึดตำแหน่งแต่ละอัน
+        const size = prop(holder, 'Size'); // ขนาดกล่อง
+        const w = num(size, 'XO'), h = num(size, 'YO'); // กว้างสูง
+        walk(holder, W, H); // แปลงกล่องและลูก
+        const lock = doc.createElement('Item'); // ตัวล็อกสัดส่วน
+        lock.setAttribute('class', 'UIAspectRatioConstraint'); // ชนิด
+        lock.setAttribute('referent', 'A' + holder.getAttribute('referent')); // รหัสไม่ซ้ำ
+        lock.appendChild(doc.createElement('Properties')); // ที่เก็บ property
+        add(lock, 'float', 'AspectRatio', w / h); // สัดส่วน
+        holder.appendChild(lock); // ใส่ในกล่อง
+      }
+    }
+    return new XMLSerializer().serializeToString(doc); // คืน XML
+  }
 
   function toBase64(bytes) { // แปลงรูปเป็นข้อความ
     let text = ''; // ข้อความสะสม

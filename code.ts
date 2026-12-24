@@ -1,4 +1,4 @@
-figma.showUI(__html__, { themeColors: true, width: 320, height: 420 }); // เปิดหน้าต่าง plugin ตามธีมของ Figma ขนาด 320x420
+figma.showUI(__html__, { themeColors: true, width: 320, height: 640 }); // เปิดหน้าต่าง plugin ตามธีมของ Figma ขนาด 320x640
 
 type Img = { name: string; bytes: Uint8Array }; // ชนิดข้อมูลของรูป PNG: ชื่อไฟล์และข้อมูล
 type Box = { x: number; y: number; width: number; height: number }; // ชนิดข้อมูลของกรอบ: ตำแหน่งและขนาด
@@ -25,6 +25,14 @@ function sendSelection() { // ส่งข้อมูล layer ที่เล�
   const values = new Set(picked.map((n) => n.getPluginData('class'))); // ชนิดที่ตั้งไว้ของแต่ละ layer
   figma.ui.postMessage({ type: 'selection', names: picked.map((n) => n.name), count: picked.length, value: values.size === 1 ? [...values][0] : 'mixed' }); // ส่งชื่อ จำนวน และชนิด
 }
+async function sendPreview() { // ส่งภาพตัวอย่างของ layer ที่เลือก
+  const [node, more] = figma.currentPage.selection; // layer แรกและตัวถัดไป
+  if (!node || more) return figma.ui.postMessage({ type: 'preview' }); // แสดงเมื่อเลือกอันเดียว
+  const bytes = await node.exportAsync({ format: 'PNG', constraint: { type: 'HEIGHT', value: 120 } }); // ภาพเล็ก
+  if (figma.currentPage.selection[0] !== node) return; // เลือกอันอื่นไปแล้ว
+  figma.ui.postMessage({ type: 'preview', bytes, hover: node.getPluginData('hover'), click: node.getPluginData('click') }); // ส่งไป UI
+}
+figma.on('selectionchange', () => void sendPreview()); // อัปเดตภาพตัวอย่าง
 figma.on('selectionchange', sendSelection); // อัปเดตเมื่อเลือก layer ใหม่
 
 // LocalScript shipped inside the ScreenGui
@@ -49,6 +57,52 @@ for _, obj in gui:GetDescendants() do
 \tadd(obj)
 end
 gui.DescendantAdded:Connect(add)
+
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local info = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+local function bind(scale)
+\tif not scale:IsA("UIScale") then return end
+\tlocal tag, hover, click = table.unpack(string.split(scale.Name, "|"))
+\tif tag ~= "Anim" then return end
+\tlocal target = scale.Parent
+\tlocal position, rotation = target.Position, target.Rotation
+\tlocal over, down = false, false
+
+\tlocal function update()
+\t\tlocal size, lift, tilt = 1, 0, 0
+\t\tif over then
+\t\t\tif hover == "Grow" then size = 1.1
+\t\t\telseif hover == "Shrink" then size = 0.95
+\t\t\telseif hover == "Lift" then lift = -6
+\t\t\telseif hover == "Tilt" then tilt = 5 end
+\t\tend
+\t\tif down then
+\t\t\tif click == "Press" then size = 0.9
+\t\t\telseif click == "Bounce" then size = 1.18 end
+\t\tend
+\t\tTweenService:Create(scale, info, { Scale = size }):Play()
+\t\tTweenService:Create(target, info, { Position = position + UDim2.fromOffset(0, lift), Rotation = rotation + tilt }):Play()
+\tend
+
+\ttarget.MouseEnter:Connect(function() over = true; update() end)
+\ttarget.MouseLeave:Connect(function() over = false; update() end)
+\tlocal function isPress(input)
+\t\treturn input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+\tend
+\ttarget.InputBegan:Connect(function(input)
+\t\tif isPress(input) then down = true; update() end
+\tend)
+\tUserInputService.InputEnded:Connect(function(input)
+\t\tif down and isPress(input) then down = false; update() end
+\tend)
+end
+
+for _, obj in gui:GetDescendants() do
+\tbind(obj)
+end
+gui.DescendantAdded:Connect(bind)
 
 RunService.RenderStepped:Connect(function(dt)
 \tfor _, g in spin do
@@ -107,7 +161,9 @@ function uiStroke(node: SceneNode): string { // สร้างเส้นข�
     color('Color', paint.type === 'SOLID' ? paint.color : { r: 1, g: 1, b: 1 }) + // ไล่สีต้องใช้พื้นขาว
     prop('float', 'Thickness', 'strokeAlign' in node && node.strokeAlign === 'CENTER' && node.type === 'TEXT' ? weight / 2 : weight) + // ความหนา
     prop('float', 'Transparency', 1 - (paint.opacity ?? 1)) + // ความโปร่งใส
-    prop('token', 'ApplyStrokeMode', node.type === 'TEXT' ? 0 : 1),
+    prop('token', 'ApplyStrokeMode', node.type === 'TEXT' ? 0 : 1) +
+    // Follow Figma's stroke alignment (Outer 0, Center 1, Inner 2)
+    prop('token', 'BorderStrokePosition', { OUTSIDE: 0, CENTER: 1, INSIDE: 2 }['strokeAlign' in node ? node.strokeAlign : 'OUTSIDE']), // ตำแหน่งเส้นขอบตาม Figma
     paint.type === 'GRADIENT_LINEAR' ? uiGradient(paint, 'SpinGradient') : ''); // UIGradient ในเส้นขอบ ใช้หมุนสีได้
 }
 
@@ -180,7 +236,51 @@ function strength(node: SceneNode): number { // ความเข้มขอ�
   return BLEND_STRENGTH[own] ?? BLEND_STRENGTH[paint?.blendMode ?? ''] ?? 1; // โหมดอื่นคงเดิม
 }
 
-async function convert(node: SceneNode, origin: Box, z: number): Promise<string> { // แปลง layer หนึ่งตัวรวมถึงลูกทั้งหมด
+// Wraps convertNode: layers with an effect get a centre anchor and a named UIScale
+async function convert(node: SceneNode, origin: Box, z: number): Promise<string> { // แปลง layer พร้อมใส่เอฟเฟกต์
+  const xml = await convertNode(node, origin, z); // แปลงตามปกติ
+  const hover = node.getPluginData('hover'); // เอฟเฟกต์ตอนชี้
+  const click = node.getPluginData('click'); // เอฟเฟกต์ตอนกด
+  if (!xml || (!hover && !click)) return xml; // ไม่มีเอฟเฟกต์
+  const size = /<UDim2 name="Size"><XS>0<\/XS><XO>(-?\d+)<\/XO><YS>0<\/YS><YO>(-?\d+)/.exec(xml); // ขนาดของ object
+  const w = Number(size?.[1] ?? 0); // ความกว้าง
+  const h = Number(size?.[2] ?? 0); // ความสูง
+  return xml
+    .replace(/<UDim2 name="Position"><XS>0<\/XS><XO>(-?\d+)<\/XO><YS>0<\/YS><YO>(-?\d+)<\/YO><\/UDim2>/, // เลื่อนตำแหน่งไปที่จุดกลาง
+      (_m, x, y) => udim2('Position', Number(x) + w / 2, Number(y) + h / 2))
+    .replace('<Properties>', '<Properties><Vector2 name="AnchorPoint"><X>0.5</X><Y>0.5</Y></Vector2>') // ขยายจากตรงกลาง
+    .replace('</Properties>', '</Properties>' + item('UIScale', prop('string', 'Name', `Anim|${hover}|${click}`))); // ชื่อบอกเอฟเฟกต์
+}
+
+// Pin each top-level layer to the nearest edge or centre of the screen, scaled per device
+async function buildScreen(root: SceneNode & ChildrenMixin, box: Box): Promise<string> { // สร้างหน้าจอที่ปรับตามเครื่อง
+  const side = (center: number, total: number) => (center < total / 3 ? 0 : center > (total * 2) / 3 ? 1 : 0.5); // ชิดซ้าย กลาง หรือขวา
+  let holders = ''; // กล่องยึดตำแหน่งทั้งหมด
+  let z = 1; // ลำดับซ้อน
+  for (const child of root.children) { // ทีละชิ้นบนหน้าจอ
+    const b = child.absoluteBoundingBox; // กรอบของชิ้นนั้น
+    if (!child.visible || !b) continue; // ข้ามที่ซ่อน
+    const x = b.x - box.x; // ระยะจากซ้าย
+    const y = b.y - box.y; // ระยะจากบน
+    const ax = side(x + b.width / 2, box.width); // จุดยึดแนวนอน
+    const ay = side(y + b.height / 2, box.height); // จุดยึดแนวตั้ง
+    const props = prop('string', 'Name', esc(child.name.replace(/\[.*?\]/g, '').trim() + 'Holder')) + // ชื่อกล่อง
+      `<Vector2 name="AnchorPoint"><X>${ax}</X><Y>${ay}</Y></Vector2>` + // จุดยึดของกล่อง
+      `<UDim2 name="Position"><XS>${ax}</XS><XO>${Math.round(x + ax * b.width - ax * box.width)}</XO>` + // ระยะจากจุดยึดแนวนอน
+      `<YS>${ay}</YS><YO>${Math.round(y + ay * b.height - ay * box.height)}</YO></UDim2>` + // ระยะจากจุดยึดแนวตั้ง
+      udim2('Size', b.width, b.height) + prop('int', 'ZIndex', z++) + // ขนาดและลำดับ
+      prop('float', 'BackgroundTransparency', 1); // โปร่งใส
+    holders += item('Frame', props, (await convert(child, b, 1))); // ใส่ชิ้นงานในกล่อง
+  }
+  const fill = /\[Background\]/i.test(root.name) ? solid(root) : undefined; // เก็บพื้นหลังเมื่อใส่แท็ก
+  const screen = prop('string', 'Name', `Screen|${Math.round(box.width)}|${Math.round(box.height)}`) + // ชื่อเก็บขนาดต้นแบบ
+    `<UDim2 name="Size"><XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO></UDim2>` + // เต็มจอ
+    prop('int', 'BorderSizePixel', 0) + prop('float', 'BackgroundTransparency', fill ? 1 - (fill.opacity ?? 1) : 1) + // พื้นหลัง
+    (fill ? color('BackgroundColor3', fill.color) : ''); // สีพื้นหลัง
+  return item('Frame', screen, holders); // คืนหน้าจอ
+}
+
+async function convertNode(node: SceneNode, origin: Box, z: number): Promise<string> { // แปลง layer หนึ่งตัวรวมถึงลูกทั้งหมด
   const box = node.absoluteBoundingBox; // กรอบจริงของ layer บนหน้า
   if (!node.visible || !box) return ''; // ข้าม layer ที่ซ่อนหรือไม่มีกรอบ
 
@@ -219,6 +319,7 @@ async function convert(node: SceneNode, origin: Box, z: number): Promise<string>
 
   let cls: string = CLASSES.find((c) => c.toLowerCase() === tag) ?? ''; // ใช้ชนิดที่ผู้ใช้เลือก
   if (!cls) cls = node.type === 'TEXT' ? 'TextLabel' : opacity < 1 ? 'CanvasGroup' : 'Frame'; // โหมด Auto
+  if (node.type === 'TEXT' && !TEXT_CLASSES.includes(cls)) cls = 'TextLabel'; // ข้อความต้องเป็น object ที่แสดงตัวอักษรได้
 
   let text: TextNode | undefined = node.type === 'TEXT' ? node : undefined; // ถ้าตัวเองเป็นข้อความ ใช้ตัวเอง
   // A parent's own text is drawn underneath its children, so merge only when the text is the sole child
@@ -281,7 +382,11 @@ async function convert(node: SceneNode, origin: Box, z: number): Promise<string>
   return item(cls, props, inner); // คืน object ที่สมบูรณ์
 }
 
-figma.ui.onmessage = async (msg: { type: string; value?: string }) => { // รับข้อความจาก ui.html
+figma.ui.onmessage = async (msg: { type: string; value?: string; key?: string }) => { // รับข้อความจาก ui.html
+  if (msg.type === 'set-anim') { // ผู้ใช้เลือกเอฟเฟกต์
+    for (const n of figma.currentPage.selection) n.setPluginData(msg.key ?? 'hover', msg.value ?? ''); // บันทึกลง layer
+  }
+  if (msg.type === 'ready') void sendPreview(); // แสดงภาพครั้งแรก
   if (msg.type === 'ready') sendSelection(); // UI พร้อมแล้ว ส่งข้อมูลครั้งแรก
   if (msg.type === 'set-class') { // ผู้ใช้เปลี่ยนชนิด
     for (const n of figma.currentPage.selection) { // ทำทีละ layer ที่เลือก
@@ -300,7 +405,7 @@ figma.ui.onmessage = async (msg: { type: string; value?: string }) => { // ร�
   images.length = 0; // ล้างรูปจากรอบก่อน
   refId = 0; // เริ่มนับรหัสใหม่
   try { // ลองแปลง
-    const body = await convert(root, root.absoluteBoundingBox, 1); // แปลง layer ที่เลือกทั้งหมด
+    const body = 'children' in root ? await buildScreen(root, root.absoluteBoundingBox) : await convert(root, root.absoluteBoundingBox, 1); // แปลงทั้งหน้าจอ // แปลง layer ที่เลือกทั้งหมด
     const gui = item('ScreenGui', // ครอบด้วย ScreenGui
       prop('string', 'Name', 'WarpUI') + prop('token', 'ZIndexBehavior', 1),
       body + item('LocalScript', prop('string', 'Name', 'WarpUIAnimator') + // สคริปต์ขยับสี
